@@ -1,6 +1,7 @@
 #include "internal.h"
 
 #include <d3d10_1.h>
+#include <d3d11.h>
 #include <dxgi.h>
 
 #include "imgui_impl_dx10.h"
@@ -16,7 +17,15 @@ bool Probe(IDXGISwapChain* swapChain) {
     if (FAILED(swapChain->GetDevice(IID_PPV_ARGS(&device))))
         return false;
     device->Release();
-    return true;
+    // A D3D11 device also exposes ID3D10Device once ID3D11Device1::CreateDeviceContextState()
+    // was called on it, and what is drawn through that interface never shows (The Evil Within).
+    // D3D10 devices expose ID3D11Device too, but stop at feature level 10_1.
+    ID3D11Device* device11 = nullptr;
+    if (FAILED(swapChain->GetDevice(IID_PPV_ARGS(&device11))))
+        return true;
+    D3D_FEATURE_LEVEL level = device11->GetFeatureLevel();
+    device11->Release();
+    return level < D3D_FEATURE_LEVEL_11_0;
 }
 
 void Teardown() {
