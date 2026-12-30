@@ -2,6 +2,9 @@
 
 #include <d3d9.h>
 
+#include <cstdint>
+#include <cstring>
+
 #include "imgui_impl_dx9.h"
 
 namespace uih::detail {
@@ -230,6 +233,35 @@ HRESULT STDMETHODCALLTYPE HookResetEx(IDirect3DDevice9Ex* device, D3DPRESENT_PAR
     return hr;
 }
 
+// RivaTuner Statistics Server (MSI Afterburner) writes its jump on Present again
+// when another library replaces it, and its own chain then skips that library
+// (Bayonetta). Its function, which it does not watch, is hooked instead.
+void* BehindRivaTuner(void* method) {
+    const auto* code = static_cast<const uint8_t*>(method);
+    if (code[0] != 0xE9)
+        return method;
+    int32_t offset = 0;
+    memcpy(&offset, code + 1, sizeof(offset));
+    const uint8_t* target = code + 5 + offset;
+#ifdef _WIN64
+    // Too far for a jump: it goes through a relay, jmp [rip + offset].
+    if (target[0] == 0xFF && target[1] == 0x25) {
+        memcpy(&offset, target + 2, sizeof(offset));
+        memcpy(&target, target + 6 + offset, sizeof(target));
+    }
+    const wchar_t* name = L"RTSSHooks64.dll";
+#else
+    const wchar_t* name = L"RTSSHooks.dll";
+#endif
+    HMODULE owner = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(target), &owner) ||
+        owner != GetModuleHandleW(name))
+        return method;
+    Log("Present is hooked by RivaTuner: hooking its function");
+    return const_cast<uint8_t*>(target);
+}
+
 struct DeviceMethods {
     void* present = nullptr;
     void* reset = nullptr;
@@ -252,7 +284,7 @@ DeviceMethods Methods(IDirect3DDevice9* device) {
 template <DeviceKind Kind>
 bool HookDevice(const DeviceMethods& methods, const DeviceMethods& hooked) {
     bool present = methods.present == hooked.present ||
-                   CreateHook("IDirect3DDevice9::Present", methods.present, reinterpret_cast<void*>(HookPresent<Kind>),
+                   CreateHook("IDirect3DDevice9::Present", BehindRivaTuner(methods.present), reinterpret_cast<void*>(HookPresent<Kind>),
                               reinterpret_cast<void**>(&g_present[Kind]));
     if (methods.reset != hooked.reset)
         CreateHook("IDirect3DDevice9::Reset", methods.reset, reinterpret_cast<void*>(HookReset<Kind>), reinterpret_cast<void**>(&g_reset[Kind]));
